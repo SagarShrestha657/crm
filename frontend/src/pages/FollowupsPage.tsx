@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Alert,
   Box,
@@ -9,7 +9,6 @@ import {
   IconButton,
   InputAdornment,
   MenuItem,
-  Pagination,
   Skeleton,
   Stack,
   Switch,
@@ -30,6 +29,7 @@ import FilterAltRoundedIcon from '@mui/icons-material/FilterAltRounded';
 import ClearAllRoundedIcon from '@mui/icons-material/ClearAllRounded';
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded';
+import { CursorPaginationBar } from '../components/common/CursorPaginationBar';
 import { DataTableCard } from '../components/common/DataTableCard';
 import { EmptyState } from '../components/common/EmptyState';
 import { MetricCard } from '../components/common/MetricCard';
@@ -39,6 +39,7 @@ import { TaskDetailDialog } from '../components/tasks/TaskDetailDialog';
 import { TaskFormDialog } from '../components/tasks/TaskFormDialog';
 import { VerifyTaskDialog } from '../components/tasks/VerifyTaskDialog';
 import { FOLLOWUP_TYPES, type FollowupType } from '../config/constants';
+import { CURSOR_PAGE_SIZE, useCursorPagination } from '../hooks/useCursorPagination';
 import { taskService } from '../services/task.service';
 import { invalidateAfterTaskMutation } from '../stores/resetAllStores';
 import { useClientStore } from '../stores/useClientStore';
@@ -46,6 +47,7 @@ import { useMetaStore } from '../stores/useMetaStore';
 import { useUiStore } from '../stores/useUiStore';
 import type {
   ClientRecord,
+  FollowupListItem,
   FollowupListResponse,
   TaskDetailRecord,
 } from '../types/crm.types';
@@ -93,11 +95,28 @@ export function FollowupsPage() {
 
   const [draft, setDraft] = useState<FollowupFilterState>(EMPTY_FILTERS);
   const [applied, setApplied] = useState<FollowupFilterState>(EMPTY_FILTERS);
-  const [page, setPage] = useState(1);
 
-  const [result, setResult] = useState<FollowupListResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const filterKey = JSON.stringify(applied);
+  const pager = useCursorPagination<FollowupListItem, FollowupListResponse['summary']>(
+    filterKey,
+    async ({ cursor, limit }) => {
+      const res = await taskService.listFollowups({
+        search: applied.search.trim(),
+        type: applied.type,
+        startDate: applied.startDate ? localDayStartToUtcIso(applied.startDate) : undefined,
+        endDate: applied.endDate ? localDayEndToUtcIso(applied.endDate) : undefined,
+        dueOnly: applied.dueOnly,
+        cursor,
+        limit,
+      });
+      return {
+        items: res.items,
+        pagination: res.pagination,
+        extra: res.summary,
+      };
+    },
+    CURSOR_PAGE_SIZE
+  );
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [verifyTarget, setVerifyTarget] = useState<TaskDetailRecord | null>(null);
@@ -108,45 +127,18 @@ export function FollowupsPage() {
     !filtersEqual(applied, EMPTY_FILTERS) || !filtersEqual(draft, EMPTY_FILTERS);
   const hasPendingChanges = !filtersEqual(draft, applied);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await taskService.listFollowups({
-        search: applied.search.trim(),
-        type: applied.type,
-        startDate: applied.startDate ? localDayStartToUtcIso(applied.startDate) : undefined,
-        endDate: applied.endDate ? localDayEndToUtcIso(applied.endDate) : undefined,
-        dueOnly: applied.dueOnly,
-        page,
-        limit: 20,
-      });
-      setResult(res);
-    } catch (err) {
-      setError(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [applied, page]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
   const handleApply = (e?: React.FormEvent) => {
     e?.preventDefault();
     if (draft.startDate && draft.endDate && draft.endDate < draft.startDate) {
       notify('End date cannot be earlier than start date.', 'warning');
       return;
     }
-    setPage(1);
     setApplied({ ...draft });
   };
 
   const clearFilters = () => {
     setDraft(EMPTY_FILTERS);
     setApplied(EMPTY_FILTERS);
-    setPage(1);
   };
 
   const openTaskEdit = async (t: TaskDetailRecord) => {
@@ -170,8 +162,10 @@ export function FollowupsPage() {
     setEditingTask(null);
     invalidateAfterTaskMutation();
     notify(msg, 'success');
-    await load();
+    await pager.refresh();
   };
+
+  const summary = pager.extra;
 
   return (
     <Box>
@@ -182,16 +176,16 @@ export function FollowupsPage() {
           <Button
             variant="outlined"
             startIcon={<RefreshRoundedIcon />}
-            onClick={() => load()}
+            onClick={() => pager.refresh()}
           >
             Refresh
           </Button>
         }
       />
 
-      {error && (
+      {pager.error && (
         <Alert severity="error" sx={{ mb: 2 }}>
-          {error}
+          {pager.error}
         </Alert>
       )}
 
@@ -199,7 +193,7 @@ export function FollowupsPage() {
         <Grid size={{ xs: 12, sm: 4 }}>
           <MetricCard
             label="TOTAL FOLLOW-UPS"
-            value={result?.summary.total ?? 0}
+            value={summary?.total ?? 0}
             hint="Logged across visible tasks"
             icon={<PhoneCallbackRoundedIcon />}
             accent="#2563EB"
@@ -208,7 +202,7 @@ export function FollowupsPage() {
         <Grid size={{ xs: 12, sm: 4 }}>
           <MetricCard
             label="DUE TODAY / OVERDUE"
-            value={result?.summary.dueTodayOrOverdue ?? 0}
+            value={summary?.dueTodayOrOverdue ?? 0}
             hint="Next follow-up due on open tasks"
             icon={<EventBusyRoundedIcon />}
             accent="#E11D48"
@@ -217,7 +211,7 @@ export function FollowupsPage() {
         <Grid size={{ xs: 12, sm: 4 }}>
           <MetricCard
             label="UPCOMING SCHEDULED"
-            value={result?.summary.upcoming ?? 0}
+            value={summary?.upcoming ?? 0}
             hint="Future follow-up reminders"
             icon={<EventAvailableRoundedIcon />}
             accent="#059669"
@@ -327,34 +321,30 @@ export function FollowupsPage() {
           </Box>
         }
         footer={
-          result ? (
-            <Stack
-              direction={{ xs: 'column', sm: 'row' }}
-              justifyContent="space-between"
-              alignItems="center"
-              spacing={1}
-            >
-              <Typography variant="caption" color="text.secondary">
-                Showing {result.items.length} of {result.pagination.total} follow-up(s)
-              </Typography>
-              <Pagination
-                size="small"
-                color="primary"
-                count={result.pagination.totalPages}
-                page={page}
-                onChange={(_e, next) => setPage(next)}
-              />
-            </Stack>
+          pager.hasLoaded ? (
+            <CursorPaginationBar
+              currentPage={pager.currentPage}
+              loadedPages={pager.loadedPages}
+              hasMoreAfterMax={pager.hasMoreAfterMax}
+              hasNext={pager.hasNext}
+              hasPrev={pager.hasPrev}
+              itemCount={pager.items.length}
+              pageSize={pager.pageSize}
+              total={pager.total}
+              loading={pager.loading}
+              label="follow-up(s)"
+              onPageChange={pager.goToPage}
+            />
           ) : null
         }
       >
-        {loading && !result ? (
+        {pager.loading && !pager.hasLoaded ? (
           <Box sx={{ p: 3 }}>
             <Skeleton height={44} />
             <Skeleton height={44} />
             <Skeleton height={44} />
           </Box>
-        ) : !result || result.items.length === 0 ? (
+        ) : pager.items.length === 0 ? (
           <EmptyState
             title="No follow-ups logged yet"
             description="Open any task in Task Register to record calling or follow-up entries."
@@ -373,7 +363,7 @@ export function FollowupsPage() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {result.items.map((item) => (
+              {pager.items.map((item) => (
                 <TableRow key={item.id} hover>
                   <TableCell>
                     <Typography className="tabular-nums" fontWeight={700} color="primary.dark" fontSize="0.83rem">

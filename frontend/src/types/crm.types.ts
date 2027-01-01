@@ -166,6 +166,8 @@ export interface FollowupListResponse {
     limit: number;
     total: number;
     totalPages: number;
+    hasMore?: boolean;
+    nextCursor?: string | null;
   };
 }
 

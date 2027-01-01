@@ -4,6 +4,7 @@ import { db } from '../db';
 import { clients } from '../db/schema';
 import type { AuthUser, RequestMeta } from '../types/auth.types';
 import { Errors } from '../utils/AppError';
+import { decodeNameIdCursor, encodeCursor } from '../utils/cursor';
 import { decryptNullableText, encryptNullableText } from '../utils/encryption';
 import { writeAuditLog } from './audit.service';
 
@@ -28,24 +29,35 @@ export async function listClients(query: {
   search: string;
   kycStatus?: KycStatus;
   page: number;
+  cursor?: string;
   limit: number;
   includeInactive: boolean;
 }) {
-  const conditions = [];
+  const filterConditions = [];
   if (!query.includeInactive) {
-    conditions.push(eq(clients.isActive, true));
+    filterConditions.push(eq(clients.isActive, true));
   }
   if (query.kycStatus) {
-    conditions.push(eq(clients.kycStatus, query.kycStatus));
+    filterConditions.push(eq(clients.kycStatus, query.kycStatus));
   }
   if (query.search) {
     const pattern = `%${query.search}%`;
-    conditions.push(or(ilike(clients.clientCode, pattern), ilike(clients.name, pattern)));
+    filterConditions.push(or(ilike(clients.clientCode, pattern), ilike(clients.name, pattern)));
   }
-  const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
-  const offset = (query.page - 1) * query.limit;
+  const baseWhere = filterConditions.length > 0 ? and(...filterConditions) : undefined;
+  const decodedCursor = query.cursor ? decodeNameIdCursor(query.cursor) : null;
 
-  const [rows, [{ total }]] = await Promise.all([
+  const dataConditions = [...filterConditions];
+  if (decodedCursor) {
+    dataConditions.push(
+      sql`("clients"."name", "clients"."id") > (${decodedCursor.name}, ${decodedCursor.id}::uuid)`
+    );
+  }
+  const dataWhere = dataConditions.length > 0 ? and(...dataConditions) : undefined;
+  const useCursor = Boolean(decodedCursor) || query.page <= 1;
+  const offset = useCursor ? 0 : (query.page - 1) * query.limit;
+
+  const [rows, countRows] = await Promise.all([
     db
       .select({
         id: clients.id,
@@ -64,23 +76,34 @@ export async function listClients(query: {
         openTaskCount: sql<number>`(SELECT count(*)::int FROM tasks t WHERE t.client_id = "clients"."id" AND t.deleted_at IS NULL AND t.status <> 'Completed')`,
       })
       .from(clients)
-      .where(whereClause)
-      .orderBy(asc(clients.name))
-      .limit(query.limit)
+      .where(dataWhere)
+      .orderBy(asc(clients.name), asc(clients.id))
+      .limit(query.limit + 1)
       .offset(offset),
-    db
-      .select({ total: sql<number>`count(*)::int` })
-      .from(clients)
-      .where(whereClause),
+    decodedCursor
+      ? Promise.resolve(null)
+      : db
+          .select({ total: sql<number>`count(*)::int` })
+          .from(clients)
+          .where(baseWhere),
   ]);
 
+  const hasMore = rows.length > query.limit;
+  const pageRows = hasMore ? rows.slice(0, query.limit) : rows;
+  const lastRow = pageRows[pageRows.length - 1];
+  const nextCursor =
+    hasMore && lastRow ? encodeCursor({ name: lastRow.name, id: lastRow.id }) : null;
+  const total = countRows ? countRows[0].total : undefined;
+
   return {
-    items: rows.map(hydrateClient),
+    items: pageRows.map(hydrateClient),
     pagination: {
       page: query.page,
       limit: query.limit,
-      total,
-      totalPages: Math.max(1, Math.ceil(total / query.limit)),
+      total: total ?? 0,
+      totalPages: total !== undefined ? Math.max(1, Math.ceil(total / query.limit)) : 1,
+      hasMore,
+      nextCursor,
     },
   };
 }

@@ -11,6 +11,7 @@ export const auditService = {
     startDate?: string;
     endDate?: string;
     page?: number;
+    cursor?: string;
     limit?: number;
   }) =>
     apiRequest<PaginatedResponse<AuditLogRecord>>(
@@ -21,6 +22,7 @@ export const auditService = {
         startDate: query.startDate,
         endDate: query.endDate,
         page: query.page,
+        cursor: query.cursor,
         limit: query.limit,
       })}`
     ),

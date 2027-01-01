@@ -4,6 +4,12 @@ import { ALL_PERMISSION_KEYS, PERMISSIONS } from '../src/config/constants';
 import { buildCsv, sanitizeCsvCell } from '../src/utils/csv';
 import { hashUserAgent, safeEqualHex, sha256Hex } from '../src/utils/crypto';
 import { decryptJson, decryptText, encryptJson, encryptText, isEncryptedValue } from '../src/utils/encryption';
+import {
+  decodeDateIdCursor,
+  decodeDateNumericIdCursor,
+  decodeNameIdCursor,
+  encodeCursor,
+} from '../src/utils/cursor';
 import { isTaskOverdue } from '../src/utils/dates';
 import { hashPassword, verifyPassword } from '../src/utils/password';
 import { resolveEffectivePermissions } from '../src/utils/permissions';
@@ -100,5 +106,25 @@ describe('AES-256-GCM field encryption', () => {
     const encMeta = encryptJson({ remarks: 'Approved with note', count: 2 }, testKey);
     assert.ok(typeof encMeta._enc === 'string');
     assert.deepEqual(decryptJson(encMeta, testKey), { remarks: 'Approved with note', count: 2 });
+  });
+});
+
+describe('Keyset cursor pagination helpers', () => {
+  it('encodes and validates UUID, numeric, and name cursors cleanly', () => {
+    const uuid = '3f8c8c0a-2091-460c-ad62-8bca4b92ae73';
+    const ts = '2027-01-01T10:00:00.000Z';
+
+    const c1 = encodeCursor({ createdAt: ts, id: uuid });
+    assert.deepEqual(decodeDateIdCursor(c1), { createdAt: ts, id: uuid });
+
+    const c2 = encodeCursor({ createdAt: ts, id: 42 });
+    assert.deepEqual(decodeDateNumericIdCursor(c2), { createdAt: ts, id: 42 });
+
+    const c3 = encodeCursor({ name: 'Aarav Patel HUF', id: uuid });
+    assert.deepEqual(decodeNameIdCursor(c3), { name: 'Aarav Patel HUF', id: uuid });
+
+    assert.throws(() => decodeDateIdCursor('not-valid-cursor'));
+    assert.throws(() => decodeDateNumericIdCursor(encodeCursor({ createdAt: ts, id: -1 })));
+    assert.throws(() => decodeNameIdCursor(encodeCursor({ name: 'Bad', id: 'nope' })));
   });
 });

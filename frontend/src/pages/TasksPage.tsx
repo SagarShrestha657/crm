@@ -9,7 +9,6 @@ import {
   IconButton,
   InputAdornment,
   MenuItem,
-  Pagination,
   Skeleton,
   Stack,
   Switch,
@@ -29,6 +28,7 @@ import TableRowsRoundedIcon from '@mui/icons-material/TableRowsRounded';
 import ViewKanbanRoundedIcon from '@mui/icons-material/ViewKanbanRounded';
 import ChecklistRoundedIcon from '@mui/icons-material/ChecklistRounded';
 import PhoneCallbackRoundedIcon from '@mui/icons-material/PhoneCallbackRounded';
+import { CursorPaginationBar } from '../components/common/CursorPaginationBar';
 import { DataTableCard } from '../components/common/DataTableCard';
 import { OverdueBadge } from '../components/common/OverdueBadge';
 import { PageHeader } from '../components/common/PageHeader';
@@ -38,11 +38,12 @@ import { TaskFormDialog } from '../components/tasks/TaskFormDialog';
 import { TaskTable } from '../components/tasks/TaskTable';
 import { VerifyTaskDialog } from '../components/tasks/VerifyTaskDialog';
 import { PERMISSIONS, TASK_STATUSES, type TaskStatus } from '../config/constants';
+import { CURSOR_PAGE_SIZE, useCursorPagination } from '../hooks/useCursorPagination';
 import { usePermission } from '../hooks/usePermission';
+import { taskService } from '../services/task.service';
 import { invalidateAfterTaskMutation } from '../stores/resetAllStores';
 import { useClientStore } from '../stores/useClientStore';
 import { useMetaStore } from '../stores/useMetaStore';
-import { useTaskStore } from '../stores/useTaskStore';
 import { useUiStore } from '../stores/useUiStore';
 import type { PaginatedResponse } from '../types/api.types';
 import type { ClientRecord, TaskDetailRecord, TaskRecord } from '../types/crm.types';
@@ -97,7 +98,6 @@ function filtersEqual(a: TaskFilterState, b: TaskFilterState): boolean {
 export function TasksPage() {
   const { can } = usePermission();
   const notify = useUiStore((s) => s.notify);
-  const fetchTasks = useTaskStore((s) => s.fetchTasks);
   const fetchBuckets = useMetaStore((s) => s.fetchBuckets);
   const fetchAssignableUsers = useMetaStore((s) => s.fetchAssignableUsers);
   const fetchClients = useClientStore((s) => s.fetchClients);
@@ -106,11 +106,29 @@ export function TasksPage() {
 
   const [draft, setDraft] = useState<TaskFilterState>(EMPTY_FILTERS);
   const [applied, setApplied] = useState<TaskFilterState>(EMPTY_FILTERS);
-  const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<'table' | 'board'>('table');
 
   const hasActiveFilters = !filtersEqual(applied, EMPTY_FILTERS) || !filtersEqual(draft, EMPTY_FILTERS);
   const hasPendingChanges = !filtersEqual(draft, applied);
+
+  const filterKey = JSON.stringify(applied);
+  const tablePager = useCursorPagination<TaskRecord>(
+    filterKey,
+    ({ cursor, limit }) =>
+      taskService.listTasks({
+        search: applied.search.trim(),
+        status: applied.status,
+        bucketId: applied.bucketId,
+        assigneeId: applied.assigneeId,
+        startDate: applied.startDate ? localDayStartToUtcIso(applied.startDate) : undefined,
+        endDate: applied.endDate ? localDayEndToUtcIso(applied.endDate) : undefined,
+        overdueOnly: applied.overdueOnly,
+        cursor,
+        limit,
+      }),
+    CURSOR_PAGE_SIZE,
+    viewMode === 'table'
+  );
 
   const handleApply = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -118,19 +136,17 @@ export function TasksPage() {
       notify('End date cannot be earlier than start date.', 'warning');
       return;
     }
-    setPage(1);
     setApplied({ ...draft });
   };
 
   const clearFilters = () => {
     setDraft(EMPTY_FILTERS);
     setApplied(EMPTY_FILTERS);
-    setPage(1);
   };
 
-  const [result, setResult] = useState<PaginatedResponse<TaskRecord> | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [boardResult, setBoardResult] = useState<PaginatedResponse<TaskRecord> | null>(null);
+  const [boardLoading, setBoardLoading] = useState(false);
+  const [boardError, setBoardError] = useState<string | null>(null);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [verifyTarget, setVerifyTarget] = useState<TaskDetailRecord | null>(null);
@@ -138,34 +154,28 @@ export function TasksPage() {
   const [editingTask, setEditingTask] = useState<TaskDetailRecord | null>(null);
   const [clients, setClients] = useState<ClientRecord[]>([]);
 
-  const loadTasks = useCallback(
-    async (force = false) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const data = await fetchTasks(
-          {
-            search: applied.search.trim(),
-            status: applied.status,
-            bucketId: applied.bucketId,
-            assigneeId: applied.assigneeId,
-            startDate: applied.startDate ? localDayStartToUtcIso(applied.startDate) : undefined,
-            endDate: applied.endDate ? localDayEndToUtcIso(applied.endDate) : undefined,
-            overdueOnly: applied.overdueOnly,
-            page: viewMode === 'board' ? 1 : page,
-            limit: viewMode === 'board' ? 100 : 15,
-          },
-          force
-        );
-        setResult(data);
-      } catch (err) {
-        setError(getErrorMessage(err));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [fetchTasks, applied, page, viewMode]
-  );
+  const loadBoard = useCallback(async () => {
+    if (viewMode !== 'board') return;
+    setBoardLoading(true);
+    setBoardError(null);
+    try {
+      const data = await taskService.listTasks({
+        search: applied.search.trim(),
+        status: applied.status,
+        bucketId: applied.bucketId,
+        assigneeId: applied.assigneeId,
+        startDate: applied.startDate ? localDayStartToUtcIso(applied.startDate) : undefined,
+        endDate: applied.endDate ? localDayEndToUtcIso(applied.endDate) : undefined,
+        overdueOnly: applied.overdueOnly,
+        limit: 100,
+      });
+      setBoardResult(data);
+    } catch (err) {
+      setBoardError(getErrorMessage(err));
+    } finally {
+      setBoardLoading(false);
+    }
+  }, [applied, viewMode]);
 
   useEffect(() => {
     fetchBuckets().catch(() => {});
@@ -175,8 +185,13 @@ export function TasksPage() {
   }, [fetchBuckets, fetchAssignableUsers, can]);
 
   useEffect(() => {
-    loadTasks(false);
-  }, [loadTasks]);
+    loadBoard();
+  }, [loadBoard]);
+
+  const refreshActiveView = async () => {
+    if (viewMode === 'board') await loadBoard();
+    else await tablePager.refresh();
+  };
 
   const openTaskForm = async (edit?: TaskDetailRecord | null) => {
     try {
@@ -200,8 +215,10 @@ export function TasksPage() {
     setEditingTask(null);
     invalidateAfterTaskMutation();
     notify(message, 'success');
-    await loadTasks(true);
+    await refreshActiveView();
   };
+
+  const activeError = viewMode === 'board' ? boardError : tablePager.error;
 
   return (
     <Box>
@@ -215,10 +232,7 @@ export function TasksPage() {
               exclusive
               value={viewMode}
               onChange={(_e, next) => {
-                if (next) {
-                  setViewMode(next);
-                  setPage(1);
-                }
+                if (next) setViewMode(next);
               }}
               aria-label="Task view mode"
             >
@@ -234,7 +248,7 @@ export function TasksPage() {
             <Button
               variant="outlined"
               startIcon={<RefreshRoundedIcon />}
-              onClick={() => loadTasks(true)}
+              onClick={refreshActiveView}
             >
               Refresh
             </Button>
@@ -251,9 +265,9 @@ export function TasksPage() {
         }
       />
 
-      {error && (
+      {activeError && (
         <Alert severity="error" sx={{ mb: 2 }}>
-          {error}
+          {activeError}
         </Alert>
       )}
 
@@ -391,32 +405,30 @@ export function TasksPage() {
           </Box>
         }
         footer={
-          result ? (
-            <Stack
-              direction={{ xs: 'column', sm: 'row' }}
-              justifyContent="space-between"
-              alignItems="center"
-              spacing={1}
-            >
+          viewMode === 'board' ? (
+            boardResult ? (
               <Typography variant="caption" color="text.secondary">
-                {viewMode === 'board'
-                  ? `Showing ${result.items.length} of ${result.pagination.total} task(s) across Kanban stages${result.pagination.total > 100 ? ' (first 100)' : ''}`
-                  : `Showing ${result.items.length} of ${result.pagination.total} task(s)`}
+                {`Showing ${boardResult.items.length} of ${boardResult.pagination.total} task(s) across Kanban stages${boardResult.pagination.total > 100 ? ' (first 100)' : ''}`}
               </Typography>
-              {viewMode === 'table' && (
-                <Pagination
-                  size="small"
-                  color="primary"
-                  count={result.pagination.totalPages}
-                  page={page}
-                  onChange={(_e, next) => setPage(next)}
-                />
-              )}
-            </Stack>
+            ) : null
+          ) : tablePager.hasLoaded ? (
+            <CursorPaginationBar
+              currentPage={tablePager.currentPage}
+              loadedPages={tablePager.loadedPages}
+              hasMoreAfterMax={tablePager.hasMoreAfterMax}
+              hasNext={tablePager.hasNext}
+              hasPrev={tablePager.hasPrev}
+              itemCount={tablePager.items.length}
+              pageSize={tablePager.pageSize}
+              total={tablePager.total}
+              loading={tablePager.loading}
+              label="task(s)"
+              onPageChange={tablePager.goToPage}
+            />
           ) : null
         }
       >
-        {loading && !result ? (
+        {(viewMode === 'board' ? boardLoading && !boardResult : tablePager.loading && !tablePager.hasLoaded) ? (
           <Box sx={{ p: 3 }}>
             <Skeleton height={44} />
             <Skeleton height={44} />
@@ -436,7 +448,7 @@ export function TasksPage() {
             }}
           >
             {KANBAN_COLUMNS.map((col) => {
-              const colTasks = (result?.items ?? []).filter((t) => t.status === col.status);
+              const colTasks = (boardResult?.items ?? []).filter((t) => t.status === col.status);
               return (
                 <Box
                   key={col.status}
@@ -605,7 +617,7 @@ export function TasksPage() {
           </Box>
         ) : (
           <TaskTable
-            tasks={result?.items ?? []}
+            tasks={tablePager.items}
             showFollowupsColumn
             onView={(id) => setSelectedTaskId(id)}
           />

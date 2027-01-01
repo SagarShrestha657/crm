@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Alert,
   Box,
@@ -7,7 +7,6 @@ import {
   IconButton,
   InputAdornment,
   MenuItem,
-  Pagination,
   Skeleton,
   Stack,
   Table,
@@ -26,6 +25,7 @@ import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
 import ClearAllRoundedIcon from '@mui/icons-material/ClearAllRounded';
 import { ClientFormDialog } from '../components/clients/ClientFormDialog';
 import { ClientProfileDialog } from '../components/clients/ClientProfileDialog';
+import { CursorPaginationBar } from '../components/common/CursorPaginationBar';
 import { DataTableCard } from '../components/common/DataTableCard';
 import { EmptyState } from '../components/common/EmptyState';
 import { PageHeader } from '../components/common/PageHeader';
@@ -33,13 +33,14 @@ import { TaskDetailDialog } from '../components/tasks/TaskDetailDialog';
 import { TaskFormDialog } from '../components/tasks/TaskFormDialog';
 import { VerifyTaskDialog } from '../components/tasks/VerifyTaskDialog';
 import { KYC_STATUSES, PERMISSIONS, type KycStatus } from '../config/constants';
+import { CURSOR_PAGE_SIZE, useCursorPagination } from '../hooks/useCursorPagination';
 import { useDebounce } from '../hooks/useDebounce';
 import { usePermission } from '../hooks/usePermission';
+import { clientService } from '../services/client.service';
 import { invalidateAfterTaskMutation } from '../stores/resetAllStores';
 import { useClientStore } from '../stores/useClientStore';
 import { useMetaStore } from '../stores/useMetaStore';
 import { useUiStore } from '../stores/useUiStore';
-import type { PaginatedResponse } from '../types/api.types';
 import type { ClientRecord, TaskDetailRecord } from '../types/crm.types';
 import { getErrorMessage } from '../utils/errors';
 
@@ -56,10 +57,19 @@ export function ClientsPage() {
   const [search, setSearch] = useState('');
   const [kycStatus, setKycStatus] = useState<KycStatus | ''>('');
   const debouncedSearch = useDebounce(search, 300);
-  const [page, setPage] = useState(1);
-  const [data, setData] = useState<PaginatedResponse<ClientRecord> | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+
+  const filterKey = JSON.stringify({ search: debouncedSearch.trim(), kycStatus });
+  const pager = useCursorPagination<ClientRecord>(
+    filterKey,
+    ({ cursor, limit }) =>
+      clientService.listClients({
+        search: debouncedSearch.trim(),
+        kycStatus: kycStatus || undefined,
+        cursor,
+        limit,
+      }),
+    CURSOR_PAGE_SIZE
+  );
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<ClientRecord | null>(null);
@@ -72,35 +82,12 @@ export function ClientsPage() {
   const [editingTask, setEditingTask] = useState<TaskDetailRecord | null>(null);
   const [verifyTarget, setVerifyTarget] = useState<TaskDetailRecord | null>(null);
 
-  const load = useCallback(
-    async (force = false) => {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await fetchClients(
-          { search: debouncedSearch, kycStatus: kycStatus || undefined, page, limit: 20 },
-          force
-        );
-        setData(res);
-      } catch (err) {
-        setError(getErrorMessage(err));
-      } finally {
-        setLoading(false);
-      }
-    },
-    [fetchClients, debouncedSearch, kycStatus, page]
-  );
-
-  useEffect(() => {
-    load(false);
-  }, [load]);
-
   const handleSaved = async () => {
     setDialogOpen(false);
     setEditing(null);
     invalidateAll();
     notify(editing ? 'Client updated.' : 'Client added.', 'success');
-    await load(true);
+    await pager.refresh();
   };
 
   const openTaskForClient = async (client?: ClientRecord | null, editTask?: TaskDetailRecord | null) => {
@@ -127,7 +114,7 @@ export function ClientsPage() {
     setVerifyTarget(null);
     invalidateAfterTaskMutation();
     notify(msg, 'success');
-    await load(true);
+    await pager.refresh();
   };
 
   const hasFilters = Boolean(search.trim() || kycStatus);
@@ -153,9 +140,9 @@ export function ClientsPage() {
         }
       />
 
-      {error && (
+      {pager.error && (
         <Alert severity="error" sx={{ mb: 2 }}>
-          {error}
+          {pager.error}
         </Alert>
       )}
 
@@ -171,10 +158,7 @@ export function ClientsPage() {
             <TextField
               placeholder="Search client code/PAN, name, or contact reference…"
               value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
+              onChange={(e) => setSearch(e.target.value)}
               sx={{ flex: '1 1 280px', maxWidth: 460 }}
               InputProps={{
                 startAdornment: (
@@ -188,10 +172,7 @@ export function ClientsPage() {
               select
               label="KYC Status"
               value={kycStatus}
-              onChange={(e) => {
-                setKycStatus(e.target.value as KycStatus | '');
-                setPage(1);
-              }}
+              onChange={(e) => setKycStatus(e.target.value as KycStatus | '')}
               sx={{ flex: '0 0 160px' }}
             >
               <MenuItem value="">All KYC</MenuItem>
@@ -208,7 +189,6 @@ export function ClientsPage() {
                   onClick={() => {
                     setSearch('');
                     setKycStatus('');
-                    setPage(1);
                   }}
                   sx={{
                     border: '1px solid',
@@ -226,33 +206,29 @@ export function ClientsPage() {
           </Stack>
         }
         footer={
-          data ? (
-            <Stack
-              direction={{ xs: 'column', sm: 'row' }}
-              justifyContent="space-between"
-              alignItems="center"
-              spacing={1}
-            >
-              <Typography variant="caption" color="text.secondary">
-                {data.pagination.total} client(s)
-              </Typography>
-              <Pagination
-                size="small"
-                color="primary"
-                count={data.pagination.totalPages}
-                page={page}
-                onChange={(_e, next) => setPage(next)}
-              />
-            </Stack>
+          pager.hasLoaded ? (
+            <CursorPaginationBar
+              currentPage={pager.currentPage}
+              loadedPages={pager.loadedPages}
+              hasMoreAfterMax={pager.hasMoreAfterMax}
+              hasNext={pager.hasNext}
+              hasPrev={pager.hasPrev}
+              itemCount={pager.items.length}
+              pageSize={pager.pageSize}
+              total={pager.total}
+              loading={pager.loading}
+              label="client(s)"
+              onPageChange={pager.goToPage}
+            />
           ) : null
         }
       >
-        {loading && !data ? (
+        {pager.loading && !pager.hasLoaded ? (
           <Box sx={{ p: 3 }}>
             <Skeleton height={44} />
             <Skeleton height={44} />
           </Box>
-        ) : !data || data.items.length === 0 ? (
+        ) : pager.items.length === 0 ? (
           <EmptyState
             title="No client records found"
             description="Try clearing filters or add a client to start linking operations tasks cleanly."
@@ -271,7 +247,7 @@ export function ClientsPage() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {data.items.map((client) => {
+              {pager.items.map((client) => {
                 const kycColor =
                   client.kycStatus === 'Verified'
                     ? 'success'

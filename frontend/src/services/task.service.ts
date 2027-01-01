@@ -21,6 +21,7 @@ export interface FollowupQuery {
   endDate?: string;
   dueOnly?: boolean;
   page?: number;
+  cursor?: string;
   limit?: number;
 }
 
@@ -34,6 +35,7 @@ export interface TaskQuery {
   endDate?: string;
   overdueOnly?: boolean;
   page?: number;
+  cursor?: string;
   limit?: number;
 }
 
@@ -50,6 +52,7 @@ export const taskService = {
         endDate: query.endDate || undefined,
         overdueOnly: query.overdueOnly,
         page: query.page,
+        cursor: query.cursor,
         limit: query.limit,
       })}`
     ),
@@ -63,6 +66,7 @@ export const taskService = {
         endDate: query.endDate || undefined,
         dueOnly: query.dueOnly,
         page: query.page,
+        cursor: query.cursor,
         limit: query.limit,
       })}`
     ),

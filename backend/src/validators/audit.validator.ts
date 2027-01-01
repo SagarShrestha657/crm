@@ -14,5 +14,6 @@ export const listAuditLogsQuerySchema = z.object({
   startDate: dateOrIsoSchema.optional(),
   endDate: dateOrIsoSchema.optional(),
   page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(30),
+  cursor: z.string().trim().min(1).max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
 });

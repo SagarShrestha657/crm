@@ -28,7 +28,8 @@ export const listTasksQuerySchema = z.object({
     .optional()
     .transform((v) => v === 'true'),
   page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+  cursor: z.string().trim().min(1).max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 
 export const createTaskSchema = z.object({
@@ -86,7 +87,8 @@ export const listFollowupsQuerySchema = z.object({
     .optional()
     .transform((v) => v === 'true'),
   page: z.coerce.number().int().min(1).default(1),
-  limit: z.coerce.number().int().min(1).max(100).default(20),
+  cursor: z.string().trim().min(1).max(512).optional(),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
 });
 
 export const submitTaskSchema = z.object({

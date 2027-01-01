@@ -19,6 +19,7 @@ import {
 } from '../db/schema';
 import type { AuthUser, RequestMeta } from '../types/auth.types';
 import { Errors } from '../utils/AppError';
+import { decodeDateIdCursor, encodeCursor } from '../utils/cursor';
 import { getUtcToday, isTaskOverdue, parseRangeEnd, parseRangeStart } from '../utils/dates';
 import { decryptNullableText, decryptText, encryptNullableText, encryptText } from '../utils/encryption';
 import { writeAuditLog } from './audit.service';
@@ -33,6 +34,7 @@ export interface TaskFilterInput {
   endDate?: string;
   overdueOnly?: boolean;
   page?: number;
+  cursor?: string;
   limit?: number;
 }
 
@@ -120,22 +122,33 @@ function buildTaskConditions(filter: TaskFilterInput, actor: AuthUser, today: st
 export async function listTasks(filter: TaskFilterInput, actor: AuthUser) {
   const today = getUtcToday();
   const page = filter.page ?? 1;
-  const limit = filter.limit ?? 20;
-  const offset = (page - 1) * limit;
-  const whereClause = buildTaskConditions(filter, actor, today);
+  const limit = filter.limit ?? 25;
+  const baseWhere = buildTaskConditions(filter, actor, today);
+  const decodedCursor = filter.cursor ? decodeDateIdCursor(filter.cursor) : null;
+  const dataWhere = decodedCursor
+    ? and(
+        baseWhere,
+        sql`("tasks"."created_at", "tasks"."id") < (${new Date(decodedCursor.createdAt).toISOString()}::timestamptz, ${decodedCursor.id}::uuid)`
+      )
+    : baseWhere;
 
-  const countQuery = filter.search
-    ? db
-        .select({ total: sql<number>`count(*)::int` })
-        .from(tasks)
-        .innerJoin(clients, eq(clients.id, tasks.clientId))
-        .where(whereClause)
-    : db
-        .select({ total: sql<number>`count(*)::int` })
-        .from(tasks)
-        .where(whereClause);
+  const useCursor = Boolean(decodedCursor) || page <= 1;
+  const offset = useCursor ? 0 : (page - 1) * limit;
 
-  const [rows, [{ total }]] = await Promise.all([
+  const countQuery = decodedCursor
+    ? Promise.resolve(null)
+    : filter.search
+      ? db
+          .select({ total: sql<number>`count(*)::int` })
+          .from(tasks)
+          .innerJoin(clients, eq(clients.id, tasks.clientId))
+          .where(baseWhere)
+      : db
+          .select({ total: sql<number>`count(*)::int` })
+          .from(tasks)
+          .where(baseWhere);
+
+  const [rows, countRows] = await Promise.all([
     db
       .select({
         id: tasks.id,
@@ -174,15 +187,30 @@ export async function listTasks(filter: TaskFilterInput, actor: AuthUser) {
       .innerJoin(crmBuckets, eq(crmBuckets.id, tasks.bucketId))
       .innerJoin(sql`users assignee`, sql`assignee.id = ${tasks.assigneeId}`)
       .leftJoin(sql`users checker`, sql`checker.id = ${tasks.checkerId}`)
-      .where(whereClause)
-      .orderBy(desc(tasks.createdAt))
-      .limit(limit)
+      .where(dataWhere)
+      .orderBy(sql`"tasks"."created_at" DESC NULLS LAST`, sql`"tasks"."id" DESC NULLS LAST`)
+      .limit(limit + 1)
       .offset(offset),
     countQuery,
   ]);
 
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const lastRow = pageRows[pageRows.length - 1];
+  const nextCursor =
+    hasMore && lastRow
+      ? encodeCursor({
+          createdAt:
+            lastRow.createdAt instanceof Date
+              ? lastRow.createdAt.toISOString()
+              : String(lastRow.createdAt),
+          id: lastRow.id,
+        })
+      : null;
+  const total = countRows ? countRows[0].total : undefined;
+
   return {
-    items: rows.map((r) => {
+    items: pageRows.map((r) => {
       const checklist = Array.isArray(r.bucketChecklist) ? r.bucketChecklist : [];
       const state = normalizeChecklistState(r.checklistState, checklist.length);
       return {
@@ -199,8 +227,10 @@ export async function listTasks(filter: TaskFilterInput, actor: AuthUser) {
     pagination: {
       page,
       limit,
-      total,
-      totalPages: Math.max(1, Math.ceil(total / limit)),
+      total: total ?? 0,
+      totalPages: total !== undefined ? Math.max(1, Math.ceil(total / limit)) : 1,
+      hasMore,
+      nextCursor,
     },
   };
 }
@@ -687,14 +717,14 @@ export interface FollowupFilterInput {
   endDate?: string;
   dueOnly?: boolean;
   page?: number;
+  cursor?: string;
   limit?: number;
 }
 
 export async function listFollowups(filter: FollowupFilterInput, actor: AuthUser) {
   const today = getUtcToday();
   const page = filter.page ?? 1;
-  const limit = filter.limit ?? 20;
-  const offset = (page - 1) * limit;
+  const limit = filter.limit ?? 25;
 
   const baseConditions = [isNull(tasks.deletedAt)];
   const visibility = buildTaskVisibilityCondition(actor);
@@ -703,12 +733,12 @@ export async function listFollowups(filter: FollowupFilterInput, actor: AuthUser
   }
   const summaryWhere = and(...baseConditions);
 
-  const conditions = [...baseConditions];
+  const filterConditions = [...baseConditions];
   if (filter.type) {
-    conditions.push(eq(taskFollowups.type, filter.type));
+    filterConditions.push(eq(taskFollowups.type, filter.type));
   }
   if (filter.dueOnly) {
-    conditions.push(
+    filterConditions.push(
       and(
         sql`${taskFollowups.nextFollowupDate} IS NOT NULL`,
         lte(taskFollowups.nextFollowupDate, today),
@@ -717,14 +747,14 @@ export async function listFollowups(filter: FollowupFilterInput, actor: AuthUser
     );
   }
   if (filter.startDate) {
-    conditions.push(gte(taskFollowups.createdAt, parseRangeStart(filter.startDate)));
+    filterConditions.push(gte(taskFollowups.createdAt, parseRangeStart(filter.startDate)));
   }
   if (filter.endDate) {
-    conditions.push(lte(taskFollowups.createdAt, parseRangeEnd(filter.endDate)));
+    filterConditions.push(lte(taskFollowups.createdAt, parseRangeEnd(filter.endDate)));
   }
   if (filter.search) {
     const pattern = `%${filter.search}%`;
-    conditions.push(
+    filterConditions.push(
       or(
         ilike(tasks.taskCode, pattern),
         ilike(tasks.activityLabel, pattern),
@@ -733,9 +763,19 @@ export async function listFollowups(filter: FollowupFilterInput, actor: AuthUser
       )!
     );
   }
-  const whereClause = and(...conditions);
+  const baseWhere = and(...filterConditions);
+  const decodedCursor = filter.cursor ? decodeDateIdCursor(filter.cursor) : null;
+  const dataWhere = decodedCursor
+    ? and(
+        baseWhere,
+        sql`("task_followups"."created_at", "task_followups"."id") < (${new Date(decodedCursor.createdAt).toISOString()}::timestamptz, ${decodedCursor.id}::uuid)`
+      )
+    : baseWhere;
 
-  const [rows, [{ total }], [summaryRow]] = await Promise.all([
+  const useCursor = Boolean(decodedCursor) || page <= 1;
+  const offset = useCursor ? 0 : (page - 1) * limit;
+
+  const [rows, countRows, summaryRows] = await Promise.all([
     db
       .select({
         id: taskFollowups.id,
@@ -760,29 +800,53 @@ export async function listFollowups(filter: FollowupFilterInput, actor: AuthUser
       .innerJoin(crmBuckets, eq(crmBuckets.id, tasks.bucketId))
       .innerJoin(sql`users assignee`, sql`assignee.id = ${tasks.assigneeId}`)
       .innerJoin(sql`users author`, sql`author.id = ${taskFollowups.createdBy}`)
-      .where(whereClause)
-      .orderBy(desc(taskFollowups.createdAt))
-      .limit(limit)
+      .where(dataWhere)
+      .orderBy(
+        sql`"task_followups"."created_at" DESC NULLS LAST`,
+        sql`"task_followups"."id" DESC NULLS LAST`
+      )
+      .limit(limit + 1)
       .offset(offset),
-    db
-      .select({ total: sql<number>`count(*)::int` })
-      .from(taskFollowups)
-      .innerJoin(tasks, eq(tasks.id, taskFollowups.taskId))
-      .innerJoin(clients, eq(clients.id, tasks.clientId))
-      .where(whereClause),
-    db
-      .select({
-        total: sql<number>`count(*)::int`,
-        dueTodayOrOverdue: sql<number>`count(*) FILTER (WHERE ${taskFollowups.nextFollowupDate} IS NOT NULL AND ${taskFollowups.nextFollowupDate} <= ${today} AND ${tasks.status} <> 'Completed')::int`,
-        upcoming: sql<number>`count(*) FILTER (WHERE ${taskFollowups.nextFollowupDate} IS NOT NULL AND ${taskFollowups.nextFollowupDate} > ${today} AND ${tasks.status} <> 'Completed')::int`,
-      })
-      .from(taskFollowups)
-      .innerJoin(tasks, eq(tasks.id, taskFollowups.taskId))
-      .where(summaryWhere),
+    decodedCursor
+      ? Promise.resolve(null)
+      : db
+          .select({ total: sql<number>`count(*)::int` })
+          .from(taskFollowups)
+          .innerJoin(tasks, eq(tasks.id, taskFollowups.taskId))
+          .innerJoin(clients, eq(clients.id, tasks.clientId))
+          .where(baseWhere),
+    decodedCursor
+      ? Promise.resolve(null)
+      : db
+          .select({
+            total: sql<number>`count(*)::int`,
+            dueTodayOrOverdue: sql<number>`count(*) FILTER (WHERE ${taskFollowups.nextFollowupDate} IS NOT NULL AND ${taskFollowups.nextFollowupDate} <= ${today} AND ${tasks.status} <> 'Completed')::int`,
+            upcoming: sql<number>`count(*) FILTER (WHERE ${taskFollowups.nextFollowupDate} IS NOT NULL AND ${taskFollowups.nextFollowupDate} > ${today} AND ${tasks.status} <> 'Completed')::int`,
+          })
+          .from(taskFollowups)
+          .innerJoin(tasks, eq(tasks.id, taskFollowups.taskId))
+          .where(summaryWhere),
   ]);
 
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+  const lastRow = pageRows[pageRows.length - 1];
+  const nextCursor =
+    hasMore && lastRow
+      ? encodeCursor({
+          createdAt:
+            lastRow.createdAt instanceof Date
+              ? lastRow.createdAt.toISOString()
+              : String(lastRow.createdAt),
+          id: lastRow.id,
+        })
+      : null;
+
+  const total = countRows ? countRows[0].total : undefined;
+  const summaryRow = summaryRows ? summaryRows[0] : undefined;
+
   return {
-    items: rows.map((r) => ({
+    items: pageRows.map((r) => ({
       ...r,
       note: decryptText(r.note),
       isNextDue:
@@ -798,8 +862,10 @@ export async function listFollowups(filter: FollowupFilterInput, actor: AuthUser
     pagination: {
       page,
       limit,
-      total,
-      totalPages: Math.max(1, Math.ceil(total / limit)),
+      total: total ?? 0,
+      totalPages: total !== undefined ? Math.max(1, Math.ceil(total / limit)) : 1,
+      hasMore,
+      nextCursor,
     },
   };
 }

@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   Alert,
   Box,
   Button,
   Chip,
   IconButton,
-  Pagination,
   Skeleton,
   Stack,
   Table,
@@ -20,14 +19,14 @@ import {
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded';
 import ClearAllRoundedIcon from '@mui/icons-material/ClearAllRounded';
 import FilterAltRoundedIcon from '@mui/icons-material/FilterAltRounded';
+import { CursorPaginationBar } from '../components/common/CursorPaginationBar';
 import { DataTableCard } from '../components/common/DataTableCard';
 import { EmptyState } from '../components/common/EmptyState';
 import { PageHeader } from '../components/common/PageHeader';
+import { CURSOR_PAGE_SIZE, useCursorPagination } from '../hooks/useCursorPagination';
 import { auditService } from '../services/audit.service';
 import { useUiStore } from '../stores/useUiStore';
-import type { PaginatedResponse } from '../types/api.types';
 import type { AuditLogRecord } from '../types/crm.types';
-import { getErrorMessage } from '../utils/errors';
 import { formatDateTime, localDayEndToUtcIso, localDayStartToUtcIso } from '../utils/format';
 
 interface AuditFilterState {
@@ -57,11 +56,21 @@ export function AuditLogsPage() {
   const notify = useUiStore((s) => s.notify);
   const [draft, setDraft] = useState<AuditFilterState>(EMPTY_FILTERS);
   const [applied, setApplied] = useState<AuditFilterState>(EMPTY_FILTERS);
-  const [page, setPage] = useState(1);
 
-  const [data, setData] = useState<PaginatedResponse<AuditLogRecord> | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const filterKey = JSON.stringify(applied);
+  const pager = useCursorPagination<AuditLogRecord>(
+    filterKey,
+    ({ cursor, limit }) =>
+      auditService.listAuditLogs({
+        action: applied.action.trim(),
+        actorUsername: applied.actorUsername.trim(),
+        startDate: applied.startDate ? localDayStartToUtcIso(applied.startDate) : undefined,
+        endDate: applied.endDate ? localDayEndToUtcIso(applied.endDate) : undefined,
+        cursor,
+        limit,
+      }),
+    CURSOR_PAGE_SIZE
+  );
 
   const hasFilters = !filtersEqual(applied, EMPTY_FILTERS) || !filtersEqual(draft, EMPTY_FILTERS);
   const hasPendingChanges = !filtersEqual(draft, applied);
@@ -72,39 +81,13 @@ export function AuditLogsPage() {
       notify('End date cannot be earlier than start date.', 'warning');
       return;
     }
-    setPage(1);
     setApplied({ ...draft });
   };
 
   const clearFilters = () => {
     setDraft(EMPTY_FILTERS);
     setApplied(EMPTY_FILTERS);
-    setPage(1);
   };
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await auditService.listAuditLogs({
-        action: applied.action.trim(),
-        actorUsername: applied.actorUsername.trim(),
-        startDate: applied.startDate ? localDayStartToUtcIso(applied.startDate) : undefined,
-        endDate: applied.endDate ? localDayEndToUtcIso(applied.endDate) : undefined,
-        page,
-        limit: 25,
-      });
-      setData(res);
-    } catch (err) {
-      setError(getErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [applied, page]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
 
   return (
     <Box>
@@ -112,15 +95,15 @@ export function AuditLogsPage() {
         title="Immutable Audit Logs"
         subtitle="Append-only record of logins, token anomalies, role edits, CSV exports and maker–checker decisions."
         actions={
-          <Button variant="outlined" startIcon={<RefreshRoundedIcon />} onClick={load}>
+          <Button variant="outlined" startIcon={<RefreshRoundedIcon />} onClick={() => pager.refresh()}>
             Refresh
           </Button>
         }
       />
 
-      {error && (
+      {pager.error && (
         <Alert severity="error" sx={{ mb: 2 }}>
-          {error}
+          {pager.error}
         </Alert>
       )}
 
@@ -194,33 +177,29 @@ export function AuditLogsPage() {
           </Box>
         }
         footer={
-          data ? (
-            <Stack
-              direction={{ xs: 'column', sm: 'row' }}
-              justifyContent="space-between"
-              alignItems="center"
-              spacing={1}
-            >
-              <Typography variant="caption" color="text.secondary">
-                {data.pagination.total} event(s)
-              </Typography>
-              <Pagination
-                size="small"
-                color="primary"
-                count={data.pagination.totalPages}
-                page={page}
-                onChange={(_e, next) => setPage(next)}
-              />
-            </Stack>
+          pager.hasLoaded ? (
+            <CursorPaginationBar
+              currentPage={pager.currentPage}
+              loadedPages={pager.loadedPages}
+              hasMoreAfterMax={pager.hasMoreAfterMax}
+              hasNext={pager.hasNext}
+              hasPrev={pager.hasPrev}
+              itemCount={pager.items.length}
+              pageSize={pager.pageSize}
+              total={pager.total}
+              loading={pager.loading}
+              label="event(s)"
+              onPageChange={pager.goToPage}
+            />
           ) : null
         }
       >
-        {loading && !data ? (
+        {pager.loading && !pager.hasLoaded ? (
           <Box sx={{ p: 3 }}>
             <Skeleton height={42} />
             <Skeleton height={42} />
           </Box>
-        ) : !data || data.items.length === 0 ? (
+        ) : pager.items.length === 0 ? (
           <EmptyState title="No audit events match your filters" />
         ) : (
           <Table size="small">
@@ -235,7 +214,7 @@ export function AuditLogsPage() {
               </TableRow>
             </TableHead>
             <TableBody>
-              {data.items.map((log) => {
+              {pager.items.map((log) => {
                 const isSecurity =
                   log.action.startsWith('security.') ||
                   log.action.includes('locked') ||

@@ -8,6 +8,7 @@ export interface ClientQuery {
   search?: string;
   kycStatus?: KycStatus | '';
   page?: number;
+  cursor?: string;
   limit?: number;
   includeInactive?: boolean;
 }
@@ -19,6 +20,7 @@ export const clientService = {
         search: query.search,
         kycStatus: query.kycStatus || undefined,
         page: query.page,
+        cursor: query.cursor,
         limit: query.limit,
         includeInactive: query.includeInactive,
       })}`

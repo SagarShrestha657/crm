@@ -203,7 +203,7 @@ export const clients = pgTable(
       'chk_client_kyc_status',
       sql`${table.kycStatus} IN ('Verified', 'Re-KYC Due', 'Pending')`
     ),
-    index('idx_clients_active_name').on(table.isActive, table.name),
+    index('idx_clients_active_name').on(table.isActive, table.name, table.id),
     index('idx_clients_name_trgm').using('gin', table.name.op('gin_trgm_ops')),
   ]
 );
@@ -263,10 +263,10 @@ export const tasks = pgTable(
       .where(sql`${table.deletedAt} IS NULL`),
     index('idx_tasks_client').on(table.clientId),
     index('idx_tasks_active_created_desc')
-      .on(table.createdAt.desc())
+      .on(table.createdAt.desc(), table.id.desc())
       .where(sql`${table.deletedAt} IS NULL`),
     index('idx_tasks_status_created_desc')
-      .on(table.status, table.createdAt.desc())
+      .on(table.status, table.createdAt.desc(), table.id.desc())
       .where(sql`${table.deletedAt} IS NULL`),
     index('idx_tasks_activity_trgm').using('gin', table.activityLabel.op('gin_trgm_ops')),
   ]
@@ -311,7 +311,10 @@ export const taskFollowups = pgTable(
       .references(() => users.id, { onDelete: 'restrict' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('idx_task_followups_task').on(table.taskId)]
+  (table) => [
+    index('idx_task_followups_task').on(table.taskId),
+    index('idx_task_followups_created_id_desc').on(table.createdAt.desc(), table.id.desc()),
+  ]
 );
 
 export const auditLogs = pgTable(

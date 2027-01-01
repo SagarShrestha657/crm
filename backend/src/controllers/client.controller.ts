@@ -8,6 +8,7 @@ export async function listClientsController(_req: Request, res: Response): Promi
     search: string;
     kycStatus?: KycStatus;
     page: number;
+    cursor?: string;
     limit: number;
     includeInactive: boolean;
   }>(res);
