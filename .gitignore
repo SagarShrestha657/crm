@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+.env.local
+.env.*.local
+backend/src/db/seed.ts
+*.log
+.DS_Store
+Thumbs.db
